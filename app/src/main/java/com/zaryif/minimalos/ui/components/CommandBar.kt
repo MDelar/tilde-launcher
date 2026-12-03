@@ -68,10 +68,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
@@ -604,11 +606,19 @@ fun CommandBar(
                             )
                         )
                     }
+                    // The field keeps its own cursor. When text arrives from outside it (typing
+                    // on the home screen, history, clearing), the cursor goes to the end: some
+                    // keyboards (e.g. TitanKeys) don't move it, so later letters went in front.
+                    var fieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
+                    if (fieldValue.text != query) fieldValue = TextFieldValue(query, TextRange(query.length))
                     BasicTextField(
-                        value = query,
-                        onValueChange = {
-                            historyIndex = -1
-                            onQueryChange(it)
+                        value = fieldValue,
+                        onValueChange = { value ->
+                            fieldValue = value
+                            if (value.text != query) {
+                                historyIndex = -1
+                                onQueryChange(value.text)
+                            }
                         },
                         modifier = Modifier
                             .fillMaxWidth()

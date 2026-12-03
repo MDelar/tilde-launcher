@@ -19,8 +19,8 @@ android {
         buildConfigField("boolean", "PRAYER_TIMES", providers.gradleProperty("prayerTimes").orElse("true").get())
         minSdk = 26
         targetSdk = 36
-        versionCode = 34
-        versionName = "2.1.0"
+        versionCode = 35
+        versionName = "2.1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
