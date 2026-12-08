@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
@@ -86,9 +87,20 @@ fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
 
     DisposableEffect(context, lifecycleOwner) {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val power = context.getSystemService(PowerManager::class.java)
         val lifecycle = lifecycleOwner.lifecycle
         var lastStoppedAt = 0L
         var waitForUnlock: Job? = null
+        var watchForLock: Job? = null
+
+        fun arm() {
+            if (!currentEnabled || !animationsOn(context)) return
+            waitForUnlock?.cancel()
+            watchForLock?.cancel()
+            phase = IntroPhase.Armed
+        }
+
+        fun screenLocked() = power?.isInteractive == false || keyguard?.isKeyguardLocked == true
 
         fun play() {
             waitForUnlock?.cancel()
@@ -99,9 +111,22 @@ fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
 
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
+                // Home stepped aside. If that's because the screen went off or locked
+                // (rather than an app opening), get ready. Checked here, not only from the
+                // screen-off broadcast: Android 17 can hold that back from an app sitting
+                // in the background, so it arrived too late or not at all.
                 Lifecycle.Event.ON_STOP -> {
                     lastStoppedAt = SystemClock.elapsedRealtime()
                     waitForUnlock?.cancel()
+                    watchForLock?.cancel()
+                    if (screenLocked()) arm()
+                    else watchForLock = scope.launch {
+                        // The lock can land a moment after home stops.
+                        repeat(15) {
+                            delay(100)
+                            if (screenLocked()) { arm(); return@launch }
+                        }
+                    }
                 }
                 // Home is back on screen. Play as soon as the lock screen has gone: check
                 // briefly rather than waiting on the unlock broadcast, whose timing varies
@@ -123,13 +148,12 @@ fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 when (intent.action) {
+                    // Backup for phones that still send it promptly. Ignored if it turns up
+                    // late, once the phone is already unlocked again.
                     Intent.ACTION_SCREEN_OFF -> {
-                        val homeWasShowing = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
+                        val homeWasShowing = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
                             SystemClock.elapsedRealtime() - lastStoppedAt < 1500
-                        if (currentEnabled && homeWasShowing && animationsOn(c)) {
-                            waitForUnlock?.cancel()
-                            phase = IntroPhase.Armed
-                        }
+                        if (homeWasShowing && phase == IntroPhase.Idle && screenLocked()) arm()
                     }
                     Intent.ACTION_USER_PRESENT ->
                         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) play()
@@ -148,6 +172,7 @@ fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
         )
         onDispose {
             waitForUnlock?.cancel()
+            watchForLock?.cancel()
             lifecycle.removeObserver(observer)
             try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
         }
