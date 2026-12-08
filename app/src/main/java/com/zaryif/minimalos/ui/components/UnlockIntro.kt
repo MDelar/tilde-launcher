@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -72,9 +74,9 @@ private enum class IntroPhase { Idle, Armed, Playing }
  * a scan line in the theme's accent wipes down to reveal home. About 0.45s;
  * tap to skip.
  *
- * Android doesn't let launchers change the lock screen, so this covers home as
- * the screen turns off (only if home was what you were looking at) and plays
- * once the phone reports it's been unlocked. Nothing runs while idle.
+ * Android doesn't let launchers change the lock screen, so this covers home when
+ * the phone locks while home is showing, and plays once home has the screen back
+ * after unlocking (after Android's own unlock fade). Nothing runs while idle.
  */
 @Composable
 fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
@@ -85,78 +87,83 @@ fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
     var playId by remember { mutableIntStateOf(0) }
     val currentEnabled by rememberUpdatedState(enabled)
 
-    DisposableEffect(context, lifecycleOwner) {
+    val windowInfo = LocalWindowInfo.current
+
+    DisposableEffect(context, lifecycleOwner, windowInfo) {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         val power = context.getSystemService(PowerManager::class.java)
         val lifecycle = lifecycleOwner.lifecycle
-        var lastStoppedAt = 0L
-        var waitForUnlock: Job? = null
         var watchForLock: Job? = null
-
-        fun arm() {
-            if (!currentEnabled || !animationsOn(context)) return
-            waitForUnlock?.cancel()
-            watchForLock?.cancel()
-            phase = IntroPhase.Armed
-        }
+        var waitForUnlock: Job? = null
 
         fun screenLocked() = power?.isInteractive == false || keyguard?.isKeyguardLocked == true
 
-        fun play() {
+        // Home has the screen again: resumed, focused, unlocked, and the screen on. Window
+        // focus only comes back once Android's own unlock fade has finished.
+        fun homeReady() = windowInfo.isWindowFocused &&
+            lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            !screenLocked()
+
+        // Home lost the screen (focus, pause or stop). If that's because the phone locked
+        // rather than an app or a dialog opening, get ready. The lock can land a moment
+        // later, so keep checking briefly.
+        fun onHomeHidden() {
+            if (phase != IntroPhase.Idle) return
             waitForUnlock?.cancel()
-            if (phase != IntroPhase.Armed) return
-            phase = IntroPhase.Playing
-            playId++
+            watchForLock?.cancel()
+            watchForLock = scope.launch {
+                repeat(16) {
+                    if (screenLocked()) {
+                        if (currentEnabled && animationsOn(context)) phase = IntroPhase.Armed
+                        return@launch
+                    }
+                    delay(100)
+                }
+            }
         }
 
+        // Home may have the screen back: play as soon as it really does. If the lock screen
+        // is still up, stay ready for the next sign; if home is unlocked but busy with
+        // something else, stand down so it's never left covered.
+        fun onHomeShown() {
+            if (phase != IntroPhase.Armed) return
+            waitForUnlock?.cancel()
+            waitForUnlock = scope.launch {
+                val giveUpAt = SystemClock.elapsedRealtime() + 5000
+                while (phase == IntroPhase.Armed && SystemClock.elapsedRealtime() < giveUpAt) {
+                    if (homeReady()) {
+                        phase = IntroPhase.Playing
+                        playId++
+                        return@launch
+                    }
+                    delay(30)
+                }
+                if (phase == IntroPhase.Armed && !screenLocked()) phase = IntroPhase.Idle
+            }
+        }
+
+        // Window focus is the most reliable sign on every Android version: the lock screen
+        // always takes it from home and unlocking always gives it back. Lifecycle events and
+        // the screen-off/unlock broadcasts are extra signs; Android 17 can hold back
+        // broadcasts from an app idling in the background, so they're not relied on.
+        val focusWatch = scope.launch {
+            snapshotFlow { windowInfo.isWindowFocused }.collect { focused ->
+                if (focused) onHomeShown() else onHomeHidden()
+            }
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                // Home stepped aside. If that's because the screen went off or locked
-                // (rather than an app opening), get ready. Checked here, not only from the
-                // screen-off broadcast: Android 17 can hold that back from an app sitting
-                // in the background, so it arrived too late or not at all.
-                Lifecycle.Event.ON_STOP -> {
-                    lastStoppedAt = SystemClock.elapsedRealtime()
-                    waitForUnlock?.cancel()
-                    watchForLock?.cancel()
-                    if (screenLocked()) arm()
-                    else watchForLock = scope.launch {
-                        // The lock can land a moment after home stops.
-                        repeat(15) {
-                            delay(100)
-                            if (screenLocked()) { arm(); return@launch }
-                        }
-                    }
-                }
-                // Home is back on screen. Play as soon as the lock screen has gone: check
-                // briefly rather than waiting on the unlock broadcast, whose timing varies
-                // by phone. Gives up after a few seconds so home is never left covered.
-                Lifecycle.Event.ON_RESUME -> if (phase == IntroPhase.Armed) {
-                    waitForUnlock?.cancel()
-                    waitForUnlock = scope.launch {
-                        val giveUpAt = SystemClock.elapsedRealtime() + 4000
-                        while (phase == IntroPhase.Armed && SystemClock.elapsedRealtime() < giveUpAt) {
-                            if (keyguard?.isKeyguardLocked != true) { play(); return@launch }
-                            delay(30)
-                        }
-                        if (phase == IntroPhase.Armed) phase = IntroPhase.Idle
-                    }
-                }
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> onHomeHidden()
+                Lifecycle.Event.ON_RESUME -> onHomeShown()
                 else -> {}
             }
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(c: Context, intent: Intent) {
                 when (intent.action) {
-                    // Backup for phones that still send it promptly. Ignored if it turns up
-                    // late, once the phone is already unlocked again.
-                    Intent.ACTION_SCREEN_OFF -> {
-                        val homeWasShowing = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) ||
-                            SystemClock.elapsedRealtime() - lastStoppedAt < 1500
-                        if (homeWasShowing && phase == IntroPhase.Idle && screenLocked()) arm()
-                    }
-                    Intent.ACTION_USER_PRESENT ->
-                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) play()
+                    Intent.ACTION_SCREEN_OFF ->
+                        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) onHomeHidden()
+                    Intent.ACTION_USER_PRESENT -> onHomeShown()
                 }
             }
         }
@@ -171,8 +178,9 @@ fun UnlockIntroOverlay(headerText: String, enabled: Boolean) {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
         onDispose {
-            waitForUnlock?.cancel()
+            focusWatch.cancel()
             watchForLock?.cancel()
+            waitForUnlock?.cancel()
             lifecycle.removeObserver(observer)
             try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
         }
