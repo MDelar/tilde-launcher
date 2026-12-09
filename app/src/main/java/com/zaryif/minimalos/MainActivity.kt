@@ -196,6 +196,11 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Opened from the "new version" notification while the launcher wasn't running.
+        if (intent?.action == com.zaryif.minimalos.domain.update.UpdateChecker.ACTION_SHOW_UPDATE) {
+            com.zaryif.minimalos.domain.update.UpdateChecker.promptRequests.intValue++
+        }
+
         setContent {
             val themeId by userPreferences.themeId.collectAsState(initial = "AMOLED_RED")
             MinimalOSTheme(themeId = themeId) {
@@ -217,6 +222,7 @@ class MainActivity : ComponentActivity() {
                         onDeleteHomeWidget = { deleteHomeWidget(it) },
                         homeRequestCount = homeRequests.intValue
                     )
+                    com.zaryif.minimalos.ui.components.UpdatePromptHost()
                 }
             }
         }
@@ -232,6 +238,10 @@ class MainActivity : ComponentActivity() {
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             homeRequests.intValue++
         }
+        // Tapped the "new version" notification.
+        if (intent.action == com.zaryif.minimalos.domain.update.UpdateChecker.ACTION_SHOW_UPDATE) {
+            com.zaryif.minimalos.domain.update.UpdateChecker.promptRequests.intValue++
+        }
     }
 
     override fun onStart() {
@@ -241,6 +251,10 @@ class MainActivity : ComponentActivity() {
         val app = applicationContext
         if (com.zaryif.minimalos.domain.calendardnd.CalendarDnd.isEnabled(app)) {
             lifecycleScope.launch(Dispatchers.IO) { com.zaryif.minimalos.domain.calendardnd.CalendarDnd.sync(app) }
+        }
+        // Updates: asks GitHub at most once a day, and only while the launcher is showing.
+        if (com.zaryif.minimalos.domain.update.UpdateChecker.isEnabled(app)) {
+            lifecycleScope.launch(Dispatchers.IO) { com.zaryif.minimalos.domain.update.UpdateChecker.check(app) }
         }
     }
 

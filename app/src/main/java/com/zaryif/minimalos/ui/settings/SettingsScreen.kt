@@ -67,6 +67,8 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.CloudUpload
@@ -160,6 +162,12 @@ fun SettingsScreen(
     val commandHistory by userPreferences.commandHistory.collectAsState(initial = emptyList())
     val notificationHistoryEnabled by userPreferences.notificationHistoryEnabled.collectAsState(initial = true)
     val drawerNotifiedFirst by userPreferences.drawerNotifiedFirst.collectAsState(initial = false)
+
+    // Updates from GitHub releases
+    var updateAvailable by remember { mutableStateOf(com.zaryif.minimalos.domain.update.UpdateChecker.availableUpdate(context)) }
+    var updateLastChecked by remember { mutableStateOf(com.zaryif.minimalos.domain.update.UpdateChecker.lastChecked(context)) }
+    var updateChecking by remember { mutableStateOf(false) }
+    var updateAutoCheck by remember { mutableStateOf(com.zaryif.minimalos.domain.update.UpdateChecker.isEnabled(context)) }
 
     // Backup & restore
     fun backupFileName() = "tilde-backup-" + SimpleDateFormat("yyyy-MM-dd", Locale.UK).format(Date()) + ".json"
@@ -1868,6 +1876,74 @@ fun SettingsScreen(
                         title = "Restore Backup",
                         subtitle = "From your phone or Google Drive",
                         onClick = { openBackupLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+
+                SettingsSectionHeader(title = "UPDATES")
+                Spacer(modifier = Modifier.height(8.dp))
+
+                SettingsGroupCard {
+                    SettingsItemRow(
+                        icon = Icons.Default.SystemUpdate,
+                        title = when {
+                            updateChecking -> "Checking…"
+                            updateAvailable != null -> "Version ${updateAvailable!!.version} Available"
+                            else -> "Check for Updates"
+                        },
+                        subtitle = when {
+                            updateAvailable != null -> "Tap to see what's new and update"
+                            updateLastChecked > 0 -> "Up to date · last checked " +
+                                SimpleDateFormat("d MMM, HH:mm", Locale.UK).format(Date(updateLastChecked))
+                            else -> "You're on v$appVersionName"
+                        },
+                        onClick = {
+                            if (updateAvailable != null) {
+                                com.zaryif.minimalos.domain.update.UpdateChecker.promptRequests.intValue++
+                            } else if (!updateChecking) {
+                                updateChecking = true
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        runCatching { com.zaryif.minimalos.domain.update.UpdateChecker.check(context, force = true) }
+                                    }
+                                    updateChecking = false
+                                    updateLastChecked = com.zaryif.minimalos.domain.update.UpdateChecker.lastChecked(context)
+                                    updateAvailable = result.getOrNull()
+                                    when {
+                                        result.isFailure -> android.widget.Toast.makeText(context, "Couldn't reach GitHub. Try again later.", android.widget.Toast.LENGTH_SHORT).show()
+                                        updateAvailable != null -> com.zaryif.minimalos.domain.update.UpdateChecker.promptRequests.intValue++
+                                        else -> android.widget.Toast.makeText(context, "You're on the latest version", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    )
+
+                    SettingsInsetDivider()
+
+                    SettingsItemRow(
+                        icon = Icons.Default.Sync,
+                        title = "Check Automatically",
+                        subtitle = if (updateAutoCheck) "Asks GitHub once a day for a new version" else "Off · check by hand above",
+                        trailingContent = {
+                            Switch(
+                                checked = updateAutoCheck,
+                                onCheckedChange = {
+                                    updateAutoCheck = it
+                                    com.zaryif.minimalos.domain.update.UpdateChecker.setEnabled(context, it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = MinimalWhite,
+                                    checkedTrackColor = MinimalRed,
+                                    uncheckedThumbColor = MinimalGray,
+                                    uncheckedTrackColor = MinimalDarkCardBg
+                                )
+                            )
+                        },
+                        onClick = {
+                            updateAutoCheck = !updateAutoCheck
+                            com.zaryif.minimalos.domain.update.UpdateChecker.setEnabled(context, updateAutoCheck)
+                        }
                     )
                 }
                 Spacer(modifier = Modifier.height(20.dp))
