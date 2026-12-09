@@ -30,6 +30,9 @@ Tilde is a text-first Android launcher built around a command bar, tuned for the
 ### Backup
 - Save everything you've set up (settings, theme, widgets, pinned apps, commands, notes and to-dos) to a file on the phone or straight to Google Drive, and restore it after a reinstall or on a new phone. Settings › Backup & Restore
 
+### Updates
+- Tilde checks GitHub for a new release at most once a day, while it's open, and sends one notification per new version. Tap it to see what's new, then download and install without leaving the launcher. Android only installs an update signed with the same key. Turn automatic checks off or check by hand in Settings › Updates
+
 ### Speed and battery
 - Clocks and countdowns only update while they're on screen, once a minute where seconds aren't shown
 - Release builds are shrunk with R8 (13 MB → 2.4 MB) and ship startup profiles, so the launcher opens faster
